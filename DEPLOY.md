@@ -35,11 +35,14 @@ The previously verified OpenCode endpoint for a future bridge remains
   after the window still send.
 - GitHub Pages: enabled via API (`build_type=legacy`, branch `main`,
   path `/`), status `built`, `https_enforced: true`.
-- Root page verified HTTP 200 serving "Constant-on keyword dictation",
-  plus `keyword-stop.js` and `vad.js` HTTP 200 (first build).
-- Re-verification for `final.html`/`vad.html` after push `02bc3ca`:
-  curl check scripted (sleep-for-build + HTTP codes + titles) — result
-  recorded here on completion of that background check.
+- Live URL verification (curl, after pushes `02bc3ca`/`0994a97`):
+  root `HTTP 200` title "Constant-on keyword dictation";
+  `/final.html` `HTTP 200` title "Constant-on — send every final segment";
+  `/vad.html` `HTTP 200` title
+  "Constant-on — silence-VAD sends accumulated chunk";
+  `/keyword-stop.js` and `/vad.js` HTTP 200.
+  (One transient root `HTTP 000` during a Pages rebuild was re-checked
+  and returned 200 with the correct title.)
 - Phone tap-once acceptance (real Chrome, mic permission, segments while
   talking, keyword stripped, End-only off): **user field test remains** —
   not claimed as done until reported from the phone. VAD page dual-mic
