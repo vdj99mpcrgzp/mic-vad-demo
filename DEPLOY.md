@@ -15,6 +15,14 @@ only manual **End session** turns it off (fatal recognition errors stop
 recognition only, except in VAD mode where the level meter continues).
 Shared `keyword-segments-queue` localStorage fallback on every page.
 
+Android app (native, no WebView): https://vdj99mpcrgzp.github.io/mic-vad-demo/ConstantMic.apk
+(16,787 bytes, debug-signed, built from `android/` with JDK + Android SDK
+build-tools, no Gradle). On the phone: download it in Chrome, allow
+"install via this browser" if prompted, install, open **Constant Mic**,
+pick a mode, tap Start once. Uses Android `SpeechRecognizer` directly
+(partials/finals, restart loop while session is on, manual End only off);
+optional Bridge URL field POSTs segments to `<bridge>/api/send`.
+
 Bridge delivery is OPTIONAL: with no Bridge URL set, segments are saved to
 the phone's localStorage queue. With a Bridge URL, segments POST to
 `<bridge>/api/send`; non-2xx responses and network failures also queue

@@ -1,0 +1,5 @@
+# build outputs and signing key — never commit
+build/
+debug.keystore
+ConstantMic.apk
+*.idsig
