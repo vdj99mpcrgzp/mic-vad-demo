@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mic VAD demo — speak, pause, auto-stop</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 42rem; }
+  #state { font-size: 1.6rem; font-weight: 700; margin: 1rem 0; }
+  #levelbar { height: 18px; background: #eee; border-radius: 9px; overflow: hidden; }
+  #levelfill { height: 100%; width: 0%; background: #2b7; transition: width .1s; }
+  #log { white-space: pre-wrap; font-family: ui-monospace, monospace; background:
+    #111; color: #9f9; padding: 1rem; border-radius: 8px; min-height: 8rem; }
+  button { font-size: 1.1rem; padding: .6rem 1.2rem; }
+</style>
+</head>
+<body>
+<h1>Voice-activity detector demo</h1>
+<p>Tap once, speak, then go quiet for 1.2s. The detector fires
+<code>utterance-end</code> by itself — in OpenCode that event calls the
+existing stop/transcribe/send path, so no second press is needed.
+No model and no cloud are involved in detection: RMS level in, state out.</p>
+
+<button id="toggle">Start mic</button>
+<label><input type="checkbox" id="autostop" checked /> auto-stop on silence</label>
+<div id="state">idle</div>
+<div id="levelbar"><div id="levelfill"></div></div>
+<p id="meta"></p>
+<pre id="log"></pre>
+
+<script type="module">
+import { VoiceActivityDetector, rmsFromFloat32 } from "./vad.js";
+
+const stateEl = document.getElementById("state");
+const fill = document.getElementById("levelfill");
+const meta = document.getElementById("meta");
+const logEl = document.getElementById("log");
+const toggleBtn = document.getElementById("toggle");
+const autoStopBox = document.getElementById("autostop");
+
+let stream = null, ctx = null, timer = null;
+const detector = new VoiceActivityDetector();
+const samples = new Float32Array(256);
+
+function log(line) {
+  logEl.textContent += line + "\n";
+}
+
+function stopAll(reason) {
+  if (timer) clearInterval(timer);
+  timer = null;
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  if (ctx) ctx.close();
+  ctx = null;
+  detector.reset();
+  stateEl.textContent = reason === "auto" ? "AUTO-STOPPED (no second press)" : "idle";
+  toggleBtn.textContent = "Start mic";
+}
+
+toggleBtn.addEventListener("click", async () => {
+  if (stream) { stopAll("manual"); log("manual stop"); return; }
+
+  // getUserMedia requires a secure context: https://… or http://localhost.
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  ctx = new AudioContext();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 256;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+
+  toggleBtn.textContent = "Stop mic";
+  stateEl.textContent = "listening… speak, then pause";
+  log("mic live");
+
+  timer = setInterval(() => {
+    analyser.getFloatTimeDomainData(samples);
+    const level = rmsFromFloat32(samples);
+    fill.style.width = Math.min(100, level * 400) + "%";
+    meta.textContent =
+      `level ${level.toFixed(4)} · threshold ${detector.threshold.toFixed(4)} · ${detector.state}`;
+
+    for (const event of detector.feed(level, performance.now())) {
+      log(`${event.type} at ${event.at.toFixed(0)}` +
+          (event.reason ? ` (${event.reason})` : ""));
+      if (event.type === "speech-start") stateEl.textContent = "speaking…";
+      if (event.type === "utterance-end" && autoStopBox.checked) {
+        // <-- integration point: call your existing stop → transcribe → send here
+        stopAll("auto");
+        log("auto-stop fired: detection complete, would now send transcript");
+        return;
+      }
+      if (event.type === "utterance-end") stateEl.textContent = "utterance ended (auto-stop off)";
+    }
+  }, 100);
+});
+</script>
+</body>
+</html>

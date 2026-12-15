@@ -1,0 +1,6 @@
+# secrets / runtime state — never commit
+.bridge-token
+segments.jsonl
+*.log
+.env
+__pycache__/
