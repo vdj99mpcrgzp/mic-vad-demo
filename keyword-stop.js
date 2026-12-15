@@ -65,6 +65,7 @@ export class KeywordSegmenter {
     phrases = ["send it"],
     requireTrailing = true,
     requiredInterimHits = 2,
+    dedupeWindowMs = 5000,
   } = {}) {
     const list = (Array.isArray(phrases) ? phrases : [phrases])
       .map(normalizeTranscript)
@@ -73,14 +74,36 @@ export class KeywordSegmenter {
     this.phrases = list.length ? list : ["send it"];
     this.requireTrailing = requireTrailing;
     this.requiredInterimHits = Math.max(1, requiredInterimHits);
+    this.dedupeWindowMs = Math.max(0, dedupeWindowMs);
     this.reset();
   }
 
   reset() {
+    this.clearBuffer();
+    this.lastSentNormalized = null;
+    this.lastSentAt = null;
+  }
+
+  clearBuffer() {
     this.buffer = ""; // committed, unsent original text
     this.interim = ""; // current interim segment (replaced on each update)
     this.interimHits = 0;
     this.pendingPhrase = null;
+  }
+
+  // True when `candidate` repeats the segment we just sent (the recognizer's
+  // late final for an utterance already sent via stable interim), within the
+  // dedupe window. Legitimate repeats after the window still send.
+  isDuplicateOfLastSent(candidateNormalized, now) {
+    if (!candidateNormalized || !this.lastSentNormalized || this.lastSentAt === null) {
+      return false;
+    }
+    if (now - this.lastSentAt > this.dedupeWindowMs) return false;
+    return (
+      candidateNormalized === this.lastSentNormalized ||
+      this.lastSentNormalized.endsWith(candidateNormalized) ||
+      candidateNormalized.endsWith(this.lastSentNormalized)
+    );
   }
 
   effectiveText() {
@@ -88,22 +111,22 @@ export class KeywordSegmenter {
   }
 
   // Latest interim segment from the recognizer (not including prior finals).
-  pushInterim(text) {
+  pushInterim(text, { now = Date.now() } = {}) {
     this.interim = String(text ?? "");
-    return this.evaluate(false);
+    return this.evaluate(false, now);
   }
 
   // A final recognizer segment. Appends to the unsent buffer, then checks.
-  pushFinal(text) {
+  pushFinal(text, { now = Date.now() } = {}) {
     this.buffer = joinText(this.buffer, String(text ?? ""));
     this.interim = "";
-    return this.evaluate(true);
+    return this.evaluate(true, now);
   }
 
   // Append-only provider deltas (e.g. realtime input_transcript.delta).
-  appendDelta(delta) {
+  appendDelta(delta, { now = Date.now() } = {}) {
     this.buffer += String(delta ?? "");
-    return this.evaluate(false);
+    return this.evaluate(false, now);
   }
 
   // Manual-stop remainder: unsent text, trailing keyword stripped if present.
@@ -116,11 +139,16 @@ export class KeywordSegmenter {
         break;
       }
     }
-    this.reset();
-    return text.trim();
+    const trimmed = text.trim();
+    if (trimmed) {
+      this.lastSentNormalized = normalizeTranscript(trimmed);
+      this.lastSentAt = Date.now();
+    }
+    this.clearBuffer();
+    return trimmed;
   }
 
-  evaluate(isFinal) {
+  evaluate(isFinal, now = Date.now()) {
     const effective = this.effectiveText();
     const normalized = normalizeTranscript(effective);
     if (!normalized) {
@@ -152,10 +180,19 @@ export class KeywordSegmenter {
         ? stripKeyword(effective, phrase)
         : effective.replace(new RegExp(escapeRegExp(phrase), "i"), "").trim();
       const segmentNormalized = normalizeTranscript(segmentOriginal);
-      this.reset(); // next speech starts a fresh segment; mic untouched
       if (!segmentNormalized) {
+        this.clearBuffer();
         return { ...NO_SEND, matched: true, phrase, emptySegment: true };
       }
+      // Late final for an utterance already sent via stable interim (or a
+      // repeated final): suppress within the dedupe window, keep recording.
+      if (this.isDuplicateOfLastSent(segmentNormalized, now)) {
+        this.clearBuffer();
+        return { ...NO_SEND, matched: true, phrase, duplicate: true };
+      }
+      this.lastSentNormalized = segmentNormalized;
+      this.lastSentAt = now;
+      this.clearBuffer(); // next speech starts a fresh segment; mic untouched
       const segment = {
         text: segmentOriginal,
         phrase,

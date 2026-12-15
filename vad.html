@@ -46,6 +46,7 @@ state and the other pages (keyword/final) are the fallback.</p>
 
 <script type="module">
 import { VoiceActivityDetector, rmsFromFloat32 } from "./vad.js";
+import { normalizeTranscript } from "./keyword-stop.js";
 
 const langEl = document.getElementById("lang");
 const bridgeEl = document.getElementById("bridge");
@@ -67,6 +68,8 @@ const detector = new VoiceActivityDetector(); // 1.2s silence after speech => ut
 const samples = new Float32Array(256);
 let committedFinals = [];
 let currentInterim = "";
+let lastFlushedNormalized = "";
+let lastFlushedAt = 0;
 function log(line) { logEl.textContent += line + "\n"; logEl.scrollTop = logEl.scrollHeight; }
 function setStatus(text, on) { statusEl.textContent = text; statusEl.className = on ? "on" : ""; }
 function showSegment() {
@@ -92,6 +95,10 @@ async function sendSegment(text, why) {
 }
 function flushChunk(why) {
   const text = [...committedFinals, currentInterim].filter(Boolean).join(" ").trim();
+  if (text) {
+    lastFlushedNormalized = normalizeTranscript(text);
+    lastFlushedAt = Date.now();
+  }
   committedFinals = [];
   currentInterim = "";
   // Neither the mic stream nor the recognizer is stopped here.
@@ -110,7 +117,17 @@ function startRecognition() {
       const interimParts = [];
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const r = event.results[i];
-        if (r.isFinal) { committedFinals.push(r[0].transcript.trim()); currentInterim = ""; }
+        if (r.isFinal) {
+          const finalText = r[0].transcript.trim();
+          const norm = normalizeTranscript(finalText);
+          const duplicate = norm && lastFlushedNormalized && Date.now() - lastFlushedAt < 10000 &&
+            (norm === lastFlushedNormalized || lastFlushedNormalized.endsWith(norm) || norm.endsWith(lastFlushedNormalized));
+          // Late final for speech already sent by a silence flush: suppress,
+          // otherwise the next flush would resend the same words.
+          if (duplicate) log(`duplicate final suppressed: ${finalText}`);
+          else if (finalText) committedFinals.push(finalText);
+          currentInterim = "";
+        }
         else interimParts.push(r[0].transcript);
       }
       currentInterim = interimParts.join(" ").trim();

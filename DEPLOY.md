@@ -27,8 +27,12 @@ The previously verified OpenCode endpoint for a future bridge remains
 ## Verification evidence
 
 - Node tests actually executed (WSL, Node v24.24.0):
-  `node --test keyword-stop.test.mjs vad.test.mjs` → **17/17 pass**
-  (10 keyword-stop + 7 vad; duration ~0.3s).
+  `node --test keyword-stop.test.mjs vad.test.mjs` → **20/20 pass**
+  (13 keyword-stop incl. late-final dedupe cases + 7 vad).
+- Dedupe: a recognizer late final repeating a segment already sent via
+  stable interim (keyword mode, 5s window) or silence flush (VAD mode,
+  10s window) is suppressed instead of double-sent; legitimate repeats
+  after the window still send.
 - GitHub Pages: enabled via API (`build_type=legacy`, branch `main`,
   path `/`), status `built`, `https_enforced: true`.
 - Root page verified HTTP 200 serving "Constant-on keyword dictation",

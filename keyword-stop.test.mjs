@@ -86,3 +86,39 @@ test("stripKeyword preserves casing of what remains", () => {
   assert.equal(stripKeyword("Hello World SEND IT.", "send it"), "Hello World");
   assert.equal(stripKeyword("no keyword here", "send it"), "no keyword here");
 });
+
+test("late final duplicating an interim-triggered send is suppressed", () => {
+  const seg = new KeywordSegmenter({ phrases: ["send it"] });
+  seg.pushFinal("Hello world", { now: 1000 });
+  seg.pushInterim("send it", { now: 1100 });
+  const sent = seg.pushInterim("send it", { now: 1200 });
+  assert.equal(sent.send, "Hello world");
+  // Recognizer now finalizes the same utterance (full sentence incl. keyword).
+  const dup = seg.pushFinal("Hello world send it", { now: 1600 });
+  assert.equal(dup.matched, true);
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.send, null);
+  assert.deepEqual(dup.segments, []);
+});
+
+test("suffix final duplicating the sent segment is suppressed", () => {
+  const seg = new KeywordSegmenter({ phrases: ["send it"] });
+  seg.pushFinal("Hello", { now: 1000 });
+  seg.pushInterim("world send it", { now: 1100 });
+  const sent = seg.pushInterim("world send it", { now: 1200 });
+  assert.equal(sent.send, "Hello world");
+  const dup = seg.pushFinal("world send it", { now: 1500 });
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.send, null);
+});
+
+test("identical segment earns a send again after the dedupe window", () => {
+  const seg = new KeywordSegmenter({ phrases: ["send it"] });
+  seg.pushFinal("Hello world", { now: 1000 });
+  seg.pushInterim("send it", { now: 1100 });
+  seg.pushInterim("send it", { now: 1200 });
+  const dup = seg.pushFinal("Hello world send it", { now: 1600 });
+  assert.equal(dup.duplicate, true);
+  const again = seg.pushFinal("Hello world send it", { now: 9000 });
+  assert.equal(again.send, "Hello world");
+});
