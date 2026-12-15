@@ -29,6 +29,30 @@ The previously verified OpenCode endpoint for a future bridge remains
 - Node tests actually executed (WSL, Node v24.24.0):
   `node --test keyword-stop.test.mjs vad.test.mjs` → **20/20 pass**
   (13 keyword-stop incl. late-final dedupe cases + 7 vad).
+  Raw output (abridged durations):
+  ```
+  ✔ user example: trailing keyword sends speech so far, keyword removed
+  ✔ recording/sending continues: next speech is a fresh segment
+  ✔ mid-sentence keyword does not trigger (trailing only)
+  ✔ guarded keyword does not trigger: don't send it
+  ✔ unsent final segments accumulate until the keyword
+  ✔ interim keyword needs stability (2 hits), final triggers at once
+  ✔ interim revised away from keyword cancels the pending trigger
+  ✔ appendDelta mode (provider token deltas), hits=1
+  ✔ flush() returns unsent remainder with trailing keyword stripped
+  ✔ stripKeyword preserves casing of what remains
+  ✔ late final duplicating an interim-triggered send is suppressed
+  ✔ suffix final duplicating the sent segment is suppressed
+  ✔ identical segment earns a send again after the dedupe window
+  ✔ rms helpers
+  ✔ silence only: never starts, never ends an utterance
+  ✔ short spike (cough/pop) is rejected
+  ✔ speak, then go quiet 1.2s => exactly one utterance-end
+  ✔ pause shorter than silence window does not cut the utterance
+  ✔ adaptive noise floor: fan noise is not speech, louder voice is
+  ✔ max-duration cap ends even over continuous loud noise
+  ℹ tests 20 · pass 20 · fail 0
+  ```
 - Dedupe: a recognizer late final repeating a segment already sent via
   stable interim (keyword mode, 5s window) or silence flush (VAD mode,
   10s window) is suppressed instead of double-sent; legitimate repeats
