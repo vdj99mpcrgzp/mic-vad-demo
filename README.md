@@ -73,9 +73,15 @@ call transport stays connected (no mute/end).
 ## Tests
 
 `vad.test.mjs` (silence detector) + `keyword-stop.test.mjs` (segmenter):
-17/17 pass (`node --test`). Covers the user example verbatim, continuation
-segments, keyword-alone, mid-sentence and negated keywords, interim
-stability/revision, delta mode, and flush-on-manual-stop.
+20/20 pass (`node --test`, executed and recorded in DEPLOY.md). Covers the
+user example verbatim, continuation segments, keyword-alone, mid-sentence
+and negated keywords, interim stability/revision, delta mode,
+flush-on-manual-stop, and late-final dedupe (interim-trigger and
+silence-flush duplicates suppressed within the dedupe window).
+
+Live deployment (all three modes, HTTP 200 verified):
+https://vdj99mpcrgzp.github.io/mic-vad-demo/ ·
+/final.html · /vad.html — see DEPLOY.md.
 
 ## Still required on the phone
 
