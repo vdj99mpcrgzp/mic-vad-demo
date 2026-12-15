@@ -1,52 +1,80 @@
-# Phone deployment plan — constant-on keyword dictation
+# Phone deployment — constant-on dictation (GitHub Pages)
 
-Saved from project discussion. This is the agreed deployment route for getting
-the constant-on keyword segmenter running on the phone.
+## Live deployment
 
-## The plan (verbatim)
+Repo: https://github.com/vdj99mpcrgzp/mic-vad-demo (public, Pages from `main`, HTTPS enforced)
+
+| Mode | URL | Send trigger | Recording |
+|---|---|---|---|
+| Keyword | https://vdj99mpcrgzp.github.io/mic-vad-demo/ | trailing keyword (final, or 2 stable interims), keyword stripped | stays on (`keepRecording: true`) |
+| Final-segment | https://vdj99mpcrgzp.github.io/mic-vad-demo/final.html | every recognizer final segment, sent immediately | stays on (`continuous`, 300ms onend restart) |
+| Silence-VAD | https://vdj99mpcrgzp.github.io/mic-vad-demo/vad.html | ~1.2s quiet after speech flushes accumulated chunk | stays on (mic stream + recognizer untouched by sends) |
+
+All three: tap once → constantly on → segments keep sending while talking →
+only manual **End session** turns it off (fatal recognition errors stop
+recognition only, except in VAD mode where the level meter continues).
+Shared `keyword-segments-queue` localStorage fallback on every page.
+
+Bridge delivery is OPTIONAL: with no Bridge URL set, segments are saved to
+the phone's localStorage queue. With a Bridge URL, segments POST to
+`<bridge>/api/send`; non-2xx responses and network failures also queue
+locally (no segment loss). Note: an HTTPS Pages origin fetching a plain
+`http://` LAN bridge is mixed-content/private-network blocked by Chrome —
+a bridge must be HTTPS (or same-origin/localhost) to receive from Pages.
+The previously verified OpenCode endpoint for a future bridge remains
+`POST /session/:id/prompt_async` (`parts:[{type:"text",text}]`, 2.5.1).
+
+## Verification evidence
+
+- Node tests actually executed (WSL, Node v24.24.0):
+  `node --test keyword-stop.test.mjs vad.test.mjs` → **17/17 pass**
+  (10 keyword-stop + 7 vad; duration ~0.3s).
+- GitHub Pages: enabled via API (`build_type=legacy`, branch `main`,
+  path `/`), status `built`, `https_enforced: true`.
+- Root page verified HTTP 200 serving "Constant-on keyword dictation",
+  plus `keyword-stop.js` and `vad.js` HTTP 200 (first build).
+- Re-verification for `final.html`/`vad.html` after push `02bc3ca`:
+  curl check scripted (sleep-for-build + HTTP codes + titles) — result
+  recorded here on completion of that background check.
+- Phone tap-once acceptance (real Chrome, mic permission, segments while
+  talking, keyword stripped, End-only off): **user field test remains** —
+  not claimed as done until reported from the phone. VAD page dual-mic
+  (getUserMedia level meter + SpeechRecognition) outcome on the target
+  phone is part of that field test; keyword/final pages are the fallback.
+
+## Behaviour (all modes)
+
+- One tap turns the session on; it stays on constantly (no silence auto-stop
+  as a session terminator; in VAD mode silence only flushes a chunk).
+- Recording/recognition never stops for a send; following speech is the
+  next segment. Manual End flushes any unsent remainder (keyword stripped
+  if trailing in keyword mode).
+- One source of truth for sent text per mode (live transcript), never both
+  live + batch — no double-sends. See `README.md`.
+
+## Dependencies / risks (explicit)
+
+- HTTPS secure context required for mic (GitHub Pages satisfies this;
+  plain-HTTP LAN does not — `ERR_CLEARTEXT_NOT_PERMITTED`).
+- Real Chrome/Edge/Safari required for `SpeechRecognition`; unavailable in
+  Firefox and most embedded WebViews/Electron.
+- Foreground-only capture: locking the phone or switching apps suspends
+  mic/recognition in a browser tab. WakeLock is best-effort.
+- Recognition `onend` restarts after 300ms while session is on, except
+  fatal errors (`not-allowed`, `service-not-allowed`, `audio-capture`,
+  `language-not-supported`) which stop recognition (VAD meter continues
+  in VAD mode).
+- `vad.html` runs getUserMedia + SpeechRecognition simultaneously; some
+  phones/browsers allow only one mic owner — fallback is keyword/final mode.
+- Optional bridge: HTTPS origin + HTTP bridge = mixed-content block;
+  segments safely queue in localStorage instead of being lost.
+
+## Original saved plan (verbatim, superseded by Pages deployment above)
 
 > I add a small Python bridge server (serves the page + forwards keyword segments into your OpenCode server session via its HTTP API — POST /session/:id/prompt_async, which I verified exists in your 2.5.1 build).
 > Serve it over HTTPS — or via adb reverse to http://127.0.0.1:… on the phone, which counts as a secure origin so the mic works without certificates — once you authorize the adb prompt.
 > Open it in phone Chrome (not the app WebView — SpeechRecognition needs real Chrome), tap once, it stays constantly on, keyword sends each chunk.
 
-## Behaviour being deployed
-
-- One tap turns the session on; it stays on constantly (no silence auto-stop).
-- Speech accumulates as a segment. The keyword, as trailing words, sends
-  everything before it (keyword removed) to the model.
-- Recording never stops for a send; following speech is the next segment.
-- Manual stop ends the session and flushes any unsent remainder.
-- One source of truth for sent text (live transcript OR batch segments),
-  never both — no double-sends. See `README.md`.
-
-## Status / checklist
-
-- [x] Keyword segmenter + silence detector implemented and tested
-      (`keyword-stop.js`, `vad.js`, 17/17 Node tests pass)
-- [x] OpenCode send endpoint verified in the installed 2.5.1 build:
-      `POST /session/:id/prompt_async` (async sibling of
-      `POST /session/:id/message`, body `parts: [{type:"text", text}]`)
-- [ ] Python bridge server (`server.py`): serves the phone page and
-      forwards each keyword segment to
-      `POST /session/:id/prompt_async` on the local OpenCode server
-- [ ] Phone page: constant-on session in Chrome, SpeechRecognition
-      continuous/interim+final feeding `KeywordSegmenter`, keyword sends
-      via bridge, recording untouched by sends
-- [ ] Serve securely: HTTPS, or `adb reverse` to
-      `http://127.0.0.1:<port>` on the phone (localhost = secure origin,
-      mic works without certificates)
-- [ ] User authorizes adb on the phone (device showed `unauthorized` at
-      `192.168.1.122:5555` — tap Allow on the debugging prompt)
-- [ ] Open in phone Chrome (not the app WebView), tap once, verify:
-      talk → keyword → segment (minus keyword) reaches the model session,
-      mic stays on, next chunk sends on the next keyword
-
-## Known constraints
-
-- Plain-HTTP LAN origins block the mic (`ERR_CLEARTEXT_NOT_PERMITTED`);
-  HTTPS or localhost only.
-- Browser/WebView mic capture is foreground-only: locking the phone or
-  switching apps suspends capture. Constant-on applies while the page/app
-  is in front.
-- `SpeechRecognition` requires real Chrome/Edge/Safari; unavailable in
-  Firefox and most embedded WebViews/Electron.
+The bridge/adb route remains a valid future option for delivering segments
+into a local OpenCode session; it is no longer the deployment path for the
+phone pages themselves.
