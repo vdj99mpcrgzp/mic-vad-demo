@@ -104,7 +104,9 @@ async function sendSegment(text, why) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
     });
-    log(`  -> bridge ${res.status} ${await res.text()}`);
+    const body = await res.text();
+    if (!res.ok) { queueLocal(text, why); log(`  -> bridge ${res.status} ${body} (saved on phone)`); }
+    else log(`  -> bridge ${res.status} ${body}`);
   } catch (err) {
     queueLocal(text, why);
     log(`  -> bridge unreachable (${err}), saved on phone`);

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Constant-on — send every final segment</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1.2rem; max-width: 44rem; }
+  #status { font-size: 1.25rem; font-weight: 700; margin: .8rem 0; }
+  #status.on { color: #187a3c; }
+  #segment { background: #f2f6ff; border-radius: 8px; padding: .8rem; min-height: 3rem; white-space: pre-wrap; }
+  #log { white-space: pre-wrap; font-family: ui-monospace, monospace; background: #111; color: #9f9; padding: .8rem; border-radius: 8px; min-height: 7rem; }
+  label { display: block; margin: .5rem 0 .15rem; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; padding: .5rem; font-size: 1rem; }
+  button { font-size: 1.1rem; padding: .6rem 1.2rem; margin: .6rem .4rem .6rem 0; }
+</style>
+</head>
+<body>
+<h1>Constant-on — send every final segment</h1>
+<p>Tap <b>Start</b> once. Mic stays on constantly. Every final recognizer
+segment is sent the moment it lands — no keyword, no pause, no stop press.
+Interim words are preview only. Only <b>End session</b> turns it off.</p>
+
+<label for="lang">Recognition language</label>
+<input id="lang" autocomplete="off" />
+<label for="bridge">Bridge URL (optional; forwards segments to OpenCode)</label>
+<input id="bridge" autocomplete="off" placeholder="empty = save on phone only, e.g. http://127.0.0.1:8765" />
+
+<button id="start">Start — constantly on</button>
+<button id="end" disabled>End session</button>
+<div id="status">OFF</div>
+<label>Live interim (preview, not sent)</label>
+<div id="segment">(nothing yet)</div>
+<label>Sent segments</label>
+<div id="log"></div>
+<p><a href="./">Keyword mode</a> · <a href="./vad.html">Silence-VAD mode</a></p>
+
+<script type="module">
+const langEl = document.getElementById("lang");
+const bridgeEl = document.getElementById("bridge");
+const startBtn = document.getElementById("start");
+const endBtn = document.getElementById("end");
+const statusEl = document.getElementById("status");
+const segmentEl = document.getElementById("segment");
+const logEl = document.getElementById("log");
+const params = new URLSearchParams(location.search);
+if (params.get("bridge")) bridgeEl.value = params.get("bridge");
+langEl.value = params.get("lang") || navigator.language || "en-US";
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!window.isSecureContext) log("WARNING: not a secure context — mic may be blocked. Use HTTPS or localhost.");
+if (!Recognition) log("ERROR: SpeechRecognition unsupported here. Use Chrome on this phone.");
+let rec = null, sessionOn = false, restarts = 0, wakeLock = null, lastInterim = "";
+function log(line) { logEl.textContent += line + "\n"; logEl.scrollTop = logEl.scrollHeight; }
+function setStatus(text, on) { statusEl.textContent = text; statusEl.className = on ? "on" : ""; }
+function queueLocal(text, why) {
+  const key = "keyword-segments-queue";
+  const q = JSON.parse(localStorage.getItem(key) || "[]");
+  q.push({ text, why, at: new Date().toISOString() });
+  localStorage.setItem(key, JSON.stringify(q));
+}
+async function sendSegment(text, why) {
+  log(`SEND (${why}): ${text}`);
+  const bridge = bridgeEl.value.trim().replace(/\/$/, "");
+  if (!bridge) { queueLocal(text, why); log("  -> saved on phone only (no bridge URL set)"); return; }
+  try {
+    const res = await fetch(`${bridge}/api/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    const body = await res.text();
+    if (!res.ok) { queueLocal(text, why); log(`  -> bridge ${res.status} ${body} (saved on phone)`); }
+    else log(`  -> bridge ${res.status} ${body}`);
+  } catch (err) { queueLocal(text, why); log(`  -> bridge unreachable (${err}), saved on phone`); }
+}
+function startRecognition() { try { rec.start(); } catch (err) { log(`recognition start deferred: ${err.name}`); } }
+async function startSession() {
+  if (!Recognition || sessionOn) return;
+  sessionOn = true; restarts = 0;
+  rec = new Recognition();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.lang = langEl.value.trim() || "en-US";
+  rec.onstart = () => { setStatus("ON — constantly listening", true); log("listening…"); };
+  rec.onresult = (event) => {
+    const interimParts = [];
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const r = event.results[i];
+      const text = r[0].transcript.trim();
+      if (r.isFinal) {
+        // Send each final segment immediately. Recognition is NOT stopped.
+        if (text) sendSegment(text, "final-segment");
+        lastInterim = "";
+      } else interimParts.push(r[0].transcript);
+    }
+    lastInterim = interimParts.join(" ").trim();
+    segmentEl.textContent = lastInterim || "(waiting for speech)";
+  };
+  rec.onerror = (event) => {
+    log(`recognition error: ${event.error}`);
+    if (["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"].includes(event.error)) {
+      sessionOn = false; setStatus(`OFF — error: ${event.error}`, false);
+      startBtn.disabled = false; endBtn.disabled = true;
+    }
+  };
+  rec.onend = () => {
+    if (!sessionOn) return;
+    restarts += 1;
+    setStatus(`ON — restarting recognition (${restarts})…`, true);
+    setTimeout(startRecognition, 300);
+  };
+  startBtn.disabled = true; endBtn.disabled = false;
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* best effort */ }
+  log("session ON constantly. Every final segment sends as it lands.");
+  startRecognition();
+}
+async function endSession() {
+  if (!sessionOn) return;
+  sessionOn = false;
+  try { rec?.stop(); } catch { /* already stopped */ }
+  try { await wakeLock?.release(); } catch { /* best effort */ }
+  wakeLock = null;
+  if (lastInterim) await sendSegment(lastInterim, "manual-end flush (interim)");
+  setStatus("OFF", false);
+  startBtn.disabled = false; endBtn.disabled = true;
+  segmentEl.textContent = "(session ended)";
+  log("session OFF (manual end)");
+}
+startBtn.addEventListener("click", startSession);
+endBtn.addEventListener("click", endSession);
+addEventListener("beforeunload", () => { sessionOn = false; try { rec?.stop(); } catch {} });
+</script>
+</body>
+</html>

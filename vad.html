@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Constant-on — silence-VAD sends accumulated chunk</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1.2rem; max-width: 44rem; }
+  #status { font-size: 1.25rem; font-weight: 700; margin: .8rem 0; }
+  #status.on { color: #187a3c; }
+  #segment { background: #f2f6ff; border-radius: 8px; padding: .8rem; min-height: 3rem; white-space: pre-wrap; }
+  #log { white-space: pre-wrap; font-family: ui-monospace, monospace; background: #111; color: #9f9; padding: .8rem; border-radius: 8px; min-height: 7rem; }
+  label { display: block; margin: .5rem 0 .15rem; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; padding: .5rem; font-size: 1rem; }
+  button { font-size: 1.1rem; padding: .6rem 1.2rem; margin: .6rem .4rem .6rem 0; }
+  #levelbar { height: 14px; background: #eee; border-radius: 7px; overflow: hidden; }
+  #levelfill { height: 100%; width: 0%; background: #2b7; transition: width .1s; }
+</style>
+</head>
+<body>
+<h1>Constant-on — silence sends the accumulated chunk</h1>
+<p>Tap <b>Start</b> once. Mic stays on constantly. Talk as much as you like;
+when you go quiet for ~1.2s, everything accumulated since the last send is
+sent — and recording keeps going. No keyword needed, no stop press.
+Only <b>End session</b> turns it off.</p>
+<p>Note: this page runs a level meter (getUserMedia) for silence detection
+plus SpeechRecognition for text. Some phones/browsers only allow one mic
+owner at a time — if recognition errors, the level meter still shows VAD
+state and the other pages (keyword/final) are the fallback.</p>
+
+<label for="lang">Recognition language</label>
+<input id="lang" autocomplete="off" />
+<label for="bridge">Bridge URL (optional; forwards segments to OpenCode)</label>
+<input id="bridge" autocomplete="off" placeholder="empty = save on phone only, e.g. http://127.0.0.1:8765" />
+
+<button id="start">Start — constantly on</button>
+<button id="end" disabled>End session</button>
+<div id="status">OFF</div>
+<div id="levelbar"><div id="levelfill"></div></div>
+<p id="meta"></p>
+<label>Current unsent chunk</label>
+<div id="segment">(nothing yet)</div>
+<label>Sent segments</label>
+<div id="log"></div>
+<p><a href="./">Keyword mode</a> · <a href="./final.html">Final-segment mode</a></p>
+
+<script type="module">
+import { VoiceActivityDetector, rmsFromFloat32 } from "./vad.js";
+
+const langEl = document.getElementById("lang");
+const bridgeEl = document.getElementById("bridge");
+const startBtn = document.getElementById("start");
+const endBtn = document.getElementById("end");
+const statusEl = document.getElementById("status");
+const segmentEl = document.getElementById("segment");
+const logEl = document.getElementById("log");
+const fill = document.getElementById("levelfill");
+const meta = document.getElementById("meta");
+const params = new URLSearchParams(location.search);
+if (params.get("bridge")) bridgeEl.value = params.get("bridge");
+langEl.value = params.get("lang") || navigator.language || "en-US";
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!window.isSecureContext) log("WARNING: not a secure context — mic may be blocked. Use HTTPS or localhost.");
+let stream = null, ctx = null, timer = null, rec = null;
+let sessionOn = false, wakeLock = null, recognitionDead = false;
+const detector = new VoiceActivityDetector(); // 1.2s silence after speech => utterance-end
+const samples = new Float32Array(256);
+let committedFinals = [];
+let currentInterim = "";
+function log(line) { logEl.textContent += line + "\n"; logEl.scrollTop = logEl.scrollHeight; }
+function setStatus(text, on) { statusEl.textContent = text; statusEl.className = on ? "on" : ""; }
+function showSegment() {
+  const text = [...committedFinals, currentInterim].filter(Boolean).join(" ").trim();
+  segmentEl.textContent = text || "(nothing yet)";
+}
+function queueLocal(text, why) {
+  const key = "keyword-segments-queue";
+  const q = JSON.parse(localStorage.getItem(key) || "[]");
+  q.push({ text, why, at: new Date().toISOString() });
+  localStorage.setItem(key, JSON.stringify(q));
+}
+async function sendSegment(text, why) {
+  log(`SEND (${why}): ${text}`);
+  const bridge = bridgeEl.value.trim().replace(/\/$/, "");
+  if (!bridge) { queueLocal(text, why); log("  -> saved on phone only (no bridge URL set)"); return; }
+  try {
+    const res = await fetch(`${bridge}/api/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    const body = await res.text();
+    if (!res.ok) { queueLocal(text, why); log(`  -> bridge ${res.status} ${body} (saved on phone)`); }
+    else log(`  -> bridge ${res.status} ${body}`);
+  } catch (err) { queueLocal(text, why); log(`  -> bridge unreachable (${err}), saved on phone`); }
+}
+function flushChunk(why) {
+  const text = [...committedFinals, currentInterim].filter(Boolean).join(" ").trim();
+  committedFinals = [];
+  currentInterim = "";
+  // Neither the mic stream nor the recognizer is stopped here.
+  if (text) sendSegment(text, why);
+  else log(`(${why}: empty chunk, nothing sent)`);
+  showSegment();
+}
+function startRecognition() {
+  if (!Recognition) { log("SpeechRecognition unsupported — VAD meter only, no text."); return; }
+  try {
+    rec = new Recognition();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = langEl.value.trim() || "en-US";
+    rec.onresult = (event) => {
+      const interimParts = [];
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const r = event.results[i];
+        if (r.isFinal) { committedFinals.push(r[0].transcript.trim()); currentInterim = ""; }
+        else interimParts.push(r[0].transcript);
+      }
+      currentInterim = interimParts.join(" ").trim();
+      showSegment();
+    };
+    rec.onerror = (event) => {
+      if (["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"].includes(event.error)) {
+        // Fatal: do not loop-restart recognition. VAD meter/session stay on.
+        recognitionDead = true;
+        log(`recognition fatal error: ${event.error} — recognition stopped, VAD meter continues. Use Keyword/Final page for text.`);
+      } else {
+        log(`recognition error: ${event.error} (VAD meter continues)`);
+      }
+    };
+    rec.onend = () => { if (sessionOn && !recognitionDead) setTimeout(() => { try { rec.start(); } catch {} }, 300); };
+    rec.start();
+  } catch (err) { log(`recognition unavailable: ${err.name} (VAD meter continues)`); }
+}
+async function startSession() {
+  if (sessionOn) return;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (err) {
+    log(`mic denied/unavailable: ${err.name} ${err.message}`);
+    return;
+  }
+  ctx = new AudioContext();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 256;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  sessionOn = true;
+  recognitionDead = false;
+  detector.reset();
+  committedFinals = []; currentInterim = "";
+  startBtn.disabled = true; endBtn.disabled = false;
+  setStatus("ON — constantly listening (silence sends)", true);
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* best effort */ }
+  log("session ON constantly. Talk, then pause ~1.2s to send the chunk.");
+  startRecognition();
+  timer = setInterval(() => {
+    analyser.getFloatTimeDomainData(samples);
+    const level = rmsFromFloat32(samples);
+    fill.style.width = Math.min(100, level * 400) + "%";
+    meta.textContent = `level ${level.toFixed(4)} · threshold ${detector.threshold.toFixed(4)} · ${detector.state}`;
+    for (const event of detector.feed(level, performance.now())) {
+      log(`${event.type}${event.reason ? " (" + event.reason + ")" : ""}`);
+      if (event.type === "utterance-end") flushChunk("silence-vad");
+    }
+  }, 100);
+}
+async function endSession() {
+  if (!sessionOn) return;
+  sessionOn = false;
+  if (timer) clearInterval(timer);
+  timer = null;
+  try { rec?.stop(); } catch { /* already stopped */ }
+  rec = null;
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  if (ctx) ctx.close();
+  ctx = null;
+  try { await wakeLock?.release(); } catch { /* best effort */ }
+  wakeLock = null;
+  flushChunk("manual-end flush");
+  setStatus("OFF", false);
+  startBtn.disabled = false; endBtn.disabled = true;
+  log("session OFF (manual end)");
+}
+startBtn.addEventListener("click", startSession);
+endBtn.addEventListener("click", endSession);
+addEventListener("beforeunload", () => { sessionOn = false; try { rec?.stop(); } catch {} });
+</script>
+</body>
+</html>
